@@ -51,6 +51,12 @@ pytest -q
 node --test web/tests/*.test.mjs
 ```
 
+## Download
+
+Latest release: **[v0.10.0](https://github.com/meat-daemon-404/wallpaper-forge/releases/tag/v0.10.0)** — Windows installer: [`WallpaperConverter-Setup-0.10.0.exe`](https://github.com/meat-daemon-404/wallpaper-forge/releases/download/v0.10.0/WallpaperConverter-Setup-0.10.0.exe)
+
+All releases (including older versions): https://github.com/meat-daemon-404/wallpaper-forge/releases
+
 ## License
 
 Released under the [MIT License](LICENSE).
