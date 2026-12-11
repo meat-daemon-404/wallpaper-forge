@@ -1,8 +1,8 @@
-PySide6>=6.12.0
+PySide6>=6.12.1
 Pillow>=13.0.0
 pytest>=9.2.0
 pytest-cov>=7.1.0
 pyinstaller>=6.22.3
 opencv-python-headless>=5.1.0.95
-ruff==0.17.5
+ruff==0.17.6
 mypy==2.4.1
