@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
@@ -35,6 +35,8 @@ class CropDialog(QDialog):
         self._pix = QPixmap(str(self.image_path))
         if self._pix.isNull():
             raise ImageOpError(f"无法预览图片: {self.image_path.name}")
+        # A user image named *@2x.png is not a high-DPI UI asset.
+        self._pix.setDevicePixelRatio(1.0)
         self._origin: tuple[int, int] | None = None
         self._current: tuple[int, int] | None = None
         self.box: tuple[int, int, int, int] | None = None
@@ -59,41 +61,21 @@ class CropDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-        self._scale = 1.0
         self._scaled_cache: QPixmap | None = None
         self._scaled_key: tuple[int, int] | None = None
+        self.canvas.installEventFilter(self)
         self._redraw()
 
-    def _fit(self, w: int, h: int) -> tuple[QPixmap, float, int, int]:
-        available = self.canvas.size()
-        scale = min(
-            available.width() / self._pix.width(), available.height() / self._pix.height(), 1.0
-        )
-        scale = max(scale, 0.01)
-        nw = max(1, int(self._pix.width() * scale))
-        nh = max(1, int(self._pix.height() * scale))
-        key = (nw, nh)
-        if self._scaled_cache is not None and self._scaled_key == key:
-            scaled = self._scaled_cache
-        else:
-            scaled = self._pix.scaled(
-                nw,
-                nh,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            self._scaled_cache = scaled
-            self._scaled_key = key
-        return scaled, scale, nw, nh
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._redraw()
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.canvas and event.type() == QEvent.Type.Resize:
+            self._redraw()
+        return super().eventFilter(watched, event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
         pos = event.position().toPoint()
+        self.box = None
         self._origin = (pos.x(), pos.y())
         self._current = self._origin
         self._redraw()
@@ -106,36 +88,50 @@ class CropDialog(QDialog):
         self._redraw()
 
     def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self._origin and self._current:
-            self.box = self._to_image_box(self._origin, self._current)
-            if self.box:
-                left, t, r, b = self.box
-                self.info.setText(f"已选区域：{r - left} × {b - t} 像素")
+        if event.button() != Qt.MouseButton.LeftButton or self._origin is None:
+            return
+        pos = event.position().toPoint()
+        self._current = (pos.x(), pos.y())
+        self.box = self._to_image_box(self._origin, self._current)
+        if self.box:
+            left, top, right, bottom = self.box
+            self.info.setText(f"已选区域：{right - left} × {bottom - top} 像素")
+        else:
+            self._origin = None
+            self.info.setText("请先框选裁剪区域")
         self._redraw()
+        self._origin = self._current = None
 
     def _label_geometry(self) -> tuple[int, int, QPixmap]:
-        # account for info/buttons roughly: use canvas size
-        cw = max(self.canvas.width(), 1)
-        ch = max(self.canvas.height(), 1)
-        scaled, _scale, nw, nh = self._fit(cw, ch)
-        ox = (cw - nw) // 2
-        oy = (ch - nh) // 2
+        area = self.canvas.contentsRect()
+        size = area.size().boundedTo(self._pix.size())
+        key = (size.width(), size.height())
+        if self._scaled_cache is None or self._scaled_key != key:
+            self._scaled_cache = self._pix.scaled(
+                size,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            self._scaled_key = key
+        scaled = self._scaled_cache
+        ox = area.x() + (area.width() - scaled.width()) // 2
+        oy = area.y() + (area.height() - scaled.height()) // 2
         return ox, oy, scaled
+
+    def _canvas_point(self, point: tuple[int, int]) -> tuple[int, int]:
+        # QLabel forwards mouse events to the dialog, but we paint in label coordinates.
+        pos = self.canvas.mapFrom(self, QPoint(*point))
+        return pos.x(), pos.y()
 
     def _to_image_box(self, a: tuple[int, int], b: tuple[int, int]):
         ox, oy, scaled = self._label_geometry()
-        x1, y1 = a
-        x2, y2 = b
-        # coords relative to canvas; image starts at ox,oy inside label — we paint on canvas via pixmap
-        # Simpler: treat label content coordinates with offset
-        lx1, ly1 = x1 - ox, y1 - oy
-        lx2, ly2 = x2 - ox, y2 - oy
-        scale_x = self._pix.width() / max(scaled.width(), 1)
-        scale_y = self._pix.height() / max(scaled.height(), 1)
-        left = int(max(0, min(lx1, lx2) * scale_x))
-        top = int(max(0, min(ly1, ly2) * scale_y))
-        right = int(min(self._pix.width(), max(lx1, lx2) * scale_x))
-        bottom = int(min(self._pix.height(), max(ly1, ly2) * scale_y))
+        x1, y1 = self._canvas_point(a)
+        x2, y2 = self._canvas_point(b)
+        width, height = self._pix.width(), self._pix.height()
+        left = max(0, (min(x1, x2) - ox) * width // scaled.width())
+        top = max(0, (min(y1, y2) - oy) * height // scaled.height())
+        right = min(width, (max(x1, x2) - ox) * width // scaled.width())
+        bottom = min(height, (max(y1, y2) - oy) * height // scaled.height())
         if right - left < 2 or bottom - top < 2:
             return None
         return (left, top, right, bottom)
@@ -146,15 +142,26 @@ class CropDialog(QDialog):
         canvas.fill(QColor(BG))
         painter = QPainter(canvas)
         painter.drawPixmap(ox, oy, scaled)
+        rect = None
         if self._origin and self._current:
-            x1, y1 = self._origin
-            x2, y2 = self._current
+            x1, y1 = self._canvas_point(self._origin)
+            x2, y2 = self._canvas_point(self._current)
             rect = (
                 min(x1, x2),
                 min(y1, y2),
                 abs(x2 - x1),
                 abs(y2 - y1),
             )
+        elif self.box is not None:
+            # Reproject the committed source pixels after the preview changes size.
+            left, top, right, bottom = self.box
+            width, height = self._pix.width(), self._pix.height()
+            x1 = ox + round(left * scaled.width() / width)
+            y1 = oy + round(top * scaled.height() / height)
+            x2 = ox + round(right * scaled.width() / width)
+            y2 = oy + round(bottom * scaled.height() / height)
+            rect = (x1, y1, x2 - x1, y2 - y1)
+        if rect is not None:
             painter.setPen(QColor(ACCENT))
             selection = QColor(ACCENT)
             selection.setAlpha(60)
