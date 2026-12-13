@@ -4,7 +4,7 @@ import { createJobList } from "../lib/joblist.js";
 import { batchPct } from "../lib/progress.js";
 import { validateSelection } from "../lib/selection.js";
 import { JSZIP_URLS, loadScriptFirstOnce } from "../lib/cdn.js";
-import { downloadBlob, supportsFileSystemAccess, pickOutputDirectory, saveBlobsToDirectory } from "../lib/download.js";
+import * as downloads from "../lib/download.js";
 import { friendlyError, AppError } from "../lib/errors.js";
 import { validateImageFile } from "../lib/validate.js";
 import { setStatus } from "../app.js";
@@ -16,6 +16,10 @@ import { runLimited } from "../lib/pipeline.js";
 import { getRenderToken, setTaskRunning } from "../app.js";
 import { trackEnd, trackFailure, trackStart, trackUpload } from "../lib/track.js";
 import { reportJob } from "../lib/jobcenter.js";
+
+// 首次打开新页面时，旧离线缓存可能只提供上一版下载模块。
+const { downloadBlob, supportsFileSystemAccess, bindFolderSave } =
+  downloads.bindFolderSave ? downloads : await import("../lib/download.js?folder-save=1");
 
 const IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"];
 const PLAYER_FPS = 10;
@@ -121,7 +125,6 @@ export function mountGif(root) {
   let lastSplit = null;
   let running = false;
   let zipping = false;
-  let saving = false;
   let selectedFile = null;
   let playerFrames = [];
   let playerIdx = 0;
@@ -541,22 +544,10 @@ export function mountGif(root) {
     }
   });
 
-  $("savedir").addEventListener("click", async () => {
-    if (running || zipping || saving || !splitFiles.length) return;
-    saving = true;
-    $("savedir").disabled = true;
-    try {
-      const dir = await pickOutputDirectory();
-      const written = await saveBlobsToDirectory(dir, splitFiles);
-      setStatus(`已保存 ${written.length} 个文件到所选文件夹`);
-    } catch (e) {
-      if (!(e instanceof AppError && e.detail === "已取消选择")) {
-        $("err").textContent = friendlyError(e);
-      }
-    } finally {
-      saving = false;
-      $("savedir").disabled = false;
-    }
+  bindFolderSave($("savedir"), $("err"), {
+    getItems: () => (running || zipping ? [] : splitFiles),
+    setStatus,
+    stale,
   });
 
   async function ensureJszipGif() {

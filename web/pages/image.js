@@ -8,7 +8,7 @@ import { createJobList } from "../lib/joblist.js";
 import { batchPct } from "../lib/progress.js";
 import { validateSelection } from "../lib/selection.js";
 import { JSZIP_URLS, loadScriptFirstOnce } from "../lib/cdn.js";
-import { downloadBlob, stem, supportsFileSystemAccess, pickOutputDirectory, saveBlobsToDirectory } from "../lib/download.js";
+import * as downloads from "../lib/download.js";
 import { friendlyError, AppError } from "../lib/errors.js";
 import { validateImageFile } from "../lib/validate.js";
 import { setStatus, getRenderToken, setTaskRunning } from "../app.js";
@@ -17,6 +17,10 @@ import { showToast } from "../lib/toast.js";
 import { loadSettings, saveSettings } from "../lib/settings.js";
 import { reportJob } from "../lib/jobcenter.js";
 import { trackEnd, trackFailure, trackStart, trackUpload } from "../lib/track.js";
+
+// 首次打开新页面时，旧离线缓存可能只提供上一版下载模块。
+const { downloadBlob, stem, supportsFileSystemAccess, bindFolderSave, createImageOutputs } =
+  downloads.bindFolderSave ? downloads : await import("../lib/download.js?folder-save=1");
 
 export function mountImage(root) {
   root.innerHTML = `
@@ -122,10 +126,9 @@ export function mountImage(root) {
   });
   const err = root.querySelector("#err");
   const $ = (id) => root.querySelector(`#${id}`);
-  const outputs = [];
+  const { items: outputs, put } = createImageOutputs();
   let running = false;
   let zipping = false;
-  let saving = false;
   let selectedFile = null;
   let compareOn = false;
   let originalBitmap = null;
@@ -410,20 +413,17 @@ export function mountImage(root) {
     return pageToken !== getRenderToken();
   }
 
-  function addOutput(blob, filename) {
+  function addOutput(entry, result) {
     if (stale()) return;
-    const at = outputs.findIndex((o) => o.filename === filename);
-    if (at >= 0) outputs.splice(at, 1);
-    outputs.push({ blob, filename });
+    const output = put(entry, result);
     $("zip").textContent = outputs.length > 1 ? `打包下载 ZIP（${outputs.length}）` : "打包下载 ZIP";
     syncSaveDir();
+    return output;
   }
 
   async function runOne(file, opts) {
     if (jobs.cancelled) throw new AppError("图片处理失败", "已取消");
-    const { blob, filename } = await runJob("convert_image", { file, opts });
-    addOutput(blob, filename);
-    return filename;
+    return runJob("convert_image", { file, opts });
   }
 
   $("start").addEventListener("click", async () => {
@@ -465,10 +465,11 @@ export function mountImage(root) {
           jobs.setProgress(batchPct(i, 0, files.length));
           jobs.setBatch(i, files.length, files[i].name);
           try {
-            await runOne(files[i], { format: fmt, quality, maxWidth });
+            const output = await runOne(files[i], { format: fmt, quality, maxWidth });
             jobs.setStatus(i, "done");
             setFileStatus(entry, "done");
             jobs.setProgress(batchPct(i, 100, files.length));
+            return output;
           } catch (e) {
             trackFailure(e);
             const msg = friendlyError(e);
@@ -479,8 +480,9 @@ export function mountImage(root) {
         },
         { limit: poolConcurrency(), shouldStop: () => jobs.cancelled },
       );
-      // 未派发的文件(取消后)标记取消,与串行版 break 行为一致
+      // 按输入顺序分配重名后缀，不受 worker 完成顺序影响；失败和取消均保留旧产物。
       for (let i = 0; i < files.length; i++) {
+        if (results[i]?.value) addOutput(fileEntries[i], results[i].value);
         if (!results[i]) {
           jobs.setStatus(i, "cancelled", "已取消");
           setFileStatus(fileEntries[i], "cancelled");
@@ -522,11 +524,12 @@ export function mountImage(root) {
         setFileStatus(entry, "running");
         jobs.setBatch(i, lastBatch.files.length, lastBatch.files[i].name);
         try {
-          await runOne(lastBatch.files[i], {
+          const output = await runOne(lastBatch.files[i], {
             format: lastBatch.fmt,
             quality: lastBatch.quality,
             maxWidth: lastBatch.maxWidth,
           });
+          addOutput(entry, output);
           jobs.setStatus(i, "done");
           setFileStatus(entry, "done");
         } catch (e) {
@@ -574,30 +577,18 @@ export function mountImage(root) {
     }
   });
 
-  $("savedir").addEventListener("click", async () => {
-    if (running || zipping || saving || !outputs.length) return;
-    err.textContent = "";
-    saving = true;
-    $("savedir").disabled = true;
-    try {
-      const dir = await pickOutputDirectory();
-      const written = await saveBlobsToDirectory(dir, outputs);
-      setStatus(`已保存 ${written.length} 个文件到所选文件夹`);
-    } catch (e) {
-      if (!(e instanceof AppError && e.detail === "已取消选择")) {
-        err.textContent = friendlyError(e);
-      }
-    } finally {
-      saving = false;
-      $("savedir").disabled = false;
-    }
+  bindFolderSave($("savedir"), $("err"), {
+    getItems: () => (running || zipping ? [] : outputs),
+    setStatus,
+    stale,
   });
 
   $("crop").addEventListener("click", async () => {
     err.textContent = "";
     let bitmap = null;
     try {
-      const f = selectedFile ? selectedFile.file : fileEntries[0]?.file;
+      const entry = selectedFile || fileEntries[0];
+      const f = entry?.file;
       if (!f) throw new AppError("图片处理失败", "请先添加图片文件");
       bitmap = await loadImageBitmap(f);
       const box = await pickBoxOnPage(bitmap);
@@ -607,8 +598,8 @@ export function mountImage(root) {
         canvas.toBlob((b) => (b ? res(b) : rej(new AppError("图片处理失败", "保存失败"))), "image/png")
       );
       const filename = `${stem(f.name)}_crop.png`;
-      addOutput(blob, filename);
-      downloadBlob(blob, filename);
+      const output = addOutput(entry, { blob, filename });
+      if (output) downloadBlob(blob, output.filename);
     } catch (e) {
       err.textContent = friendlyError(e);
     } finally {
@@ -680,10 +671,9 @@ export function mountImage(root) {
             const res = textMode
               ? await runJob("text_watermark", { file: files[i], opts: { text, fontSize, position, color: `rgba(255,255,255,${opacity})` } })
               : await runJob("image_watermark", { file: files[i], mark, opts: { scale, opacity, position } });
-            addOutput(res.blob, res.filename);
-            produced.push({ blob: res.blob, filename: res.filename });
             jobs.setStatus(i, "done");
             jobs.setProgress(batchPct(i, 100, files.length));
+            return res;
           } catch (e) {
             const msg = friendlyError(e);
             jobs.setStatus(i, msg.includes("已取消") ? "cancelled" : "failed", msg);
@@ -692,6 +682,10 @@ export function mountImage(root) {
         { limit: poolConcurrency(), shouldStop: () => jobs.cancelled },
       );
       for (let i = 0; i < files.length; i++) {
+        if (results[i]?.value) {
+          const output = addOutput(fileEntries[i], results[i].value);
+          if (output) produced.push(output);
+        }
         if (!results[i]) jobs.setStatus(i, "cancelled", "已取消");
       }
       jobs.finish();

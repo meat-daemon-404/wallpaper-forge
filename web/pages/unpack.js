@@ -7,13 +7,17 @@ import { createJobList } from "../lib/joblist.js";
 import { batchPct } from "../lib/progress.js";
 import { validateSelection } from "../lib/selection.js";
 import { JSZIP_URLS, loadScriptFirstOnce } from "../lib/cdn.js";
-import { downloadBlob, stem, supportsFileSystemAccess, pickOutputDirectory, saveBlobsToDirectory } from "../lib/download.js";
+import * as downloads from "../lib/download.js";
 import { friendlyError, AppError } from "../lib/errors.js";
 import { setStatus, getRenderToken, setTaskRunning } from "../app.js";
 import { trackEnd, trackFailure, trackStart, trackUpload } from "../lib/track.js";
 import { registerShortcutAction } from "../lib/shortcuts.js";
 import { showToast } from "../lib/toast.js";
 import { reportJob } from "../lib/jobcenter.js";
+
+// 首次打开新页面时，旧离线缓存可能只提供上一版下载模块。
+const { downloadBlob, stem, supportsFileSystemAccess, bindFolderSave } =
+  downloads.bindFolderSave ? downloads : await import("../lib/download.js?folder-save=1");
 
 const WE_EXTS = [".pkg", ".tex", ".mpkg"];
 
@@ -85,7 +89,6 @@ export function mountUnpack(root) {
   let lastBatch = null;
   let running = false;
   let zipping = false;
-  let saving = false;
   let selectedFile = null;
   const pageToken = getRenderToken();
 
@@ -443,22 +446,10 @@ export function mountUnpack(root) {
     }
   });
 
-  $("savedir").addEventListener("click", async () => {
-    if (running || zipping || saving || !allFiles.length) return;
-    saving = true;
-    $("savedir").disabled = true;
-    try {
-      const dir = await pickOutputDirectory();
-      const written = await saveBlobsToDirectory(dir, allFiles);
-      setStatus(`已保存 ${written.length} 个文件到所选文件夹`);
-    } catch (e) {
-      if (!(e instanceof AppError && e.detail === "已取消选择")) {
-        $("err").textContent = friendlyError(e);
-      }
-    } finally {
-      saving = false;
-      $("savedir").disabled = false;
-    }
+  bindFolderSave($("savedir"), $("err"), {
+    getItems: () => (running || zipping ? [] : allFiles),
+    setStatus,
+    stale,
   });
 
   function syncSaveDir() {

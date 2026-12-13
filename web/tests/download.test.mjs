@@ -172,12 +172,15 @@ test("writeBlobToDirectory and saveBlobsToDirectory write via the handle API", a
   const origClosed = closed.length;
   // route through a fresh handle factory so each name gets its own writable
   const dir3 = {
-    getFileHandle: async (fname) => ({
-      createWritable: async () => ({
-        write: async (blob) => written2.push([fname, blob]),
-        close: async () => closed.push(fname),
-      }),
-    }),
+    getFileHandle: async (fname, opts) => {
+      if (!opts?.create) throw new DOMException("", "NotFoundError");
+      return {
+        createWritable: async () => ({
+          write: async (blob) => written2.push([fname, blob]),
+          close: async () => closed.push(fname),
+        }),
+      };
+    },
   };
   const names = await saveBlobsToDirectory(dir3, [
     { blob: new Blob(["1"]), filename: "1.png" },
@@ -186,6 +189,53 @@ test("writeBlobToDirectory and saveBlobsToDirectory write via the handle API", a
   assert.deepEqual(names, ["1.png", "2.png"]);
   assert.deepEqual(written2.map((w) => w[0]), ["1.png", "2.png"], "written sequentially");
   assert.equal(closed.length, origClosed + 2, "every writable is closed");
+});
+
+test("folder saves preserve GIF and unpack paths, including repeated and occupied names", async () => {
+  const files = new Map([["scene/config.txt", "original"]]);
+  const dir = (prefix) => ({
+    async getDirectoryHandle(part, opts) {
+      assert.deepEqual(opts, { create: true });
+      return dir(prefix + part + "/");
+    },
+    async getFileHandle(leaf, opts) {
+      assert.ok(leaf && !leaf.includes("/"));
+      const path = prefix + leaf;
+      if (path === "scene/config (1).txt") throw new DOMException("", "TypeMismatchError");
+      if (!opts?.create && !files.has(path)) throw new DOMException("", "NotFoundError");
+      return {
+        createWritable: async () => ({
+          write: async (blob) => files.set(path, await blob.text()),
+          close: async () => {},
+        }),
+      };
+    },
+  });
+  const outputs = [
+    { name: "clip/frame_0001.png", blob: new Blob(["red"]) },
+    { name: "clip/frame_0002.png", blob: new Blob(["blue"]) },
+    { name: "scene/config.txt", blob: new Blob(["first"]) },
+    { name: "scene/config.txt", blob: new Blob(["second"]) },
+    { name: "scene/sub/config.txt", blob: new Blob(["third"]) },
+    { filename: "poster.png", blob: new Blob(["a"]) },
+    { filename: "poster.png", blob: new Blob(["b"]) },
+  ];
+  const paths = await saveBlobsToDirectory(dir(""), outputs);
+  assert.deepEqual(paths, [
+    "clip/frame_0001.png", "clip/frame_0002.png", "scene/config (2).txt",
+    "scene/config (3).txt", "scene/sub/config.txt", "poster.png", "poster (1).png",
+  ]);
+  assert.equal(files.get("scene/config.txt"), "original");
+  assert.deepEqual(paths.map((p) => files.get(p)), ["red", "blue", "first", "second", "third", "a", "b"]);
+});
+
+test("folder saves reject empty or invalid components and propagate lookup errors", async () => {
+  const denied = new DOMException("denied", "NotAllowedError");
+  const dir = { getFileHandle: async () => { throw denied; } };
+  for (const name of [undefined, "", "/x", "scene/../x", "a//b", "./x", "c\\x"]) {
+    await assert.rejects(saveBlobsToDirectory(dir, [{ name, blob: new Blob() }]), /文件路径无效/);
+  }
+  await assert.rejects(saveBlobsToDirectory(dir, [{ name: "ok", blob: new Blob() }]), denied);
 });
 
 test("enableDragSave marks the element and packs a File into dragstart", () => {
@@ -228,4 +278,19 @@ test("enableDragSave tolerates elements without setAttribute and dt without item
   enableDragSave(el, new Blob(["x"]), "a.png");
   listeners.get("dragstart")({ dataTransfer: {} });
   listeners.get("dragstart")({});
+});
+
+test("interrupted writes abort rather than commit and retain the original error", async () => {
+  for (const fail of ["write", "close"]) {
+    const failure = new Error(fail);
+    const steps = [];
+    const stream = {
+      async write() { steps.push("write"); if (fail === "write") throw failure; },
+      async close() { steps.push("close"); throw failure; },
+      async abort() { steps.push("abort"); if (fail === "close") throw new Error("already aborted"); },
+    };
+    const dir = { async getFileHandle() { return { createWritable: async () => stream }; } };
+    await assert.rejects(writeBlobToDirectory(dir, new Blob(["x"]), "test.png"), (e) => e === failure);
+    assert.deepEqual(steps, fail === "write" ? ["write", "abort"] : ["write", "close", "abort"]);
+  }
 });

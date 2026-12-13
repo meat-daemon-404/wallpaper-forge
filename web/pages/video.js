@@ -6,7 +6,7 @@ import { validateSelection } from "../lib/selection.js";
 import { createJobList } from "../lib/joblist.js";
 import { batchPct } from "../lib/progress.js";
 import { JSZIP_URLS, loadScriptFirstOnce } from "../lib/cdn.js";
-import { downloadBlob, stem, supportsFileSystemAccess, pickOutputDirectory, saveBlobsToDirectory } from "../lib/download.js";
+import * as downloads from "../lib/download.js";
 import { friendlyError, AppError } from "../lib/errors.js";
 import { detectMobile, mobileScaleArgs, MOBILE_MAX_VIDEO_WIDTH, MOBILE_VIDEO_NOTE } from "../lib/mobile.js";
 import { setStatus, getRenderToken, setTaskRunning } from "../app.js";
@@ -16,6 +16,10 @@ import { showToast } from "../lib/toast.js";
 import { loadSettings, saveSettings } from "../lib/settings.js";
 import { showErrorModal } from "../lib/errors-ui.js";
 import { reportJob } from "../lib/jobcenter.js";
+
+// 首次打开新页面时，旧离线缓存可能只提供上一版下载模块。
+const { downloadBlob, stem, supportsFileSystemAccess, bindFolderSave } =
+  downloads.bindFolderSave ? downloads : await import("../lib/download.js?folder-save=1");
 
 export function mountVideo(root) {
   root.innerHTML = `
@@ -147,7 +151,6 @@ export function mountVideo(root) {
   });
   let running = false;
   let zipping = false;
-  let saving = false;
   const outputs = [];
   let selectedFile = null;
   let videoDuration = 0;
@@ -661,22 +664,10 @@ export function mountVideo(root) {
     }
   });
 
-  $("savedir").addEventListener("click", async () => {
-    if (zipping || saving || !outputs.length) return;
-    saving = true;
-    $("savedir").disabled = true;
-    try {
-      const dir = await pickOutputDirectory();
-      const written = await saveBlobsToDirectory(dir, outputs);
-      setStatus(`已保存 ${written.length} 个文件到所选文件夹`);
-    } catch (e) {
-      if (!(e instanceof AppError && e.detail === "已取消选择")) {
-        $("err").textContent = friendlyError(e);
-      }
-    } finally {
-      saving = false;
-      $("savedir").disabled = false;
-    }
+  bindFolderSave($("savedir"), $("err"), {
+    getItems: () => (zipping ? [] : outputs),
+    setStatus,
+    stale,
   });
 
   async function listFiles(ff, re) {
