@@ -100,6 +100,14 @@ class ImagePage(BasePage):
     def _on_fmt_changed(self, text: str) -> None:
         self._persist({"last_image_format": text})
 
+    def _submit(self, batch: list[Task]) -> None:
+        # Capture the user's policy once, before handing work to the queue.
+        # A destination that was free during planning may be taken by save time.
+        if not self.overwrite_check.isChecked():
+            for task in batch:
+                task.params = {**task.params, "exclusive": True}
+        super()._submit(batch)
+
     def start_batch(self) -> None:
         paths = self._batch_paths()
         paths = [p for p in paths if p.suffix.lower() in _IMAGE_EXTS]

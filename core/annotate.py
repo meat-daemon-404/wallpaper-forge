@@ -4,8 +4,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from core.image_ops import ImageOpError, _open_rgba
-from core.safeio import staged_dst
+from core.image_ops import ImageOpError, _open_rgba, _save_image
 
 _POSITIONS = {
     "top_left",
@@ -46,7 +45,9 @@ def _load_font(size: int) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
     return ImageFont.load_default()
 
 
-def crop_image(src: Path, dst: Path, box: tuple[int, int, int, int]) -> Path:
+def crop_image(
+    src: Path, dst: Path, box: tuple[int, int, int, int], *, exclusive: bool = False
+) -> Path:
     im = _open_rgba(src)
     left, top, right, bottom = box
     if not (0 <= left < right <= im.width and 0 <= top < bottom <= im.height):
@@ -54,8 +55,7 @@ def crop_image(src: Path, dst: Path, box: tuple[int, int, int, int]) -> Path:
     out = im.crop((left, top, right, bottom))
     dst.parent.mkdir(parents=True, exist_ok=True)
     fmt = Image.registered_extensions().get(dst.suffix.lower())
-    with staged_dst(src, dst) as target:
-        out.save(target, format=fmt)
+    _save_image(out, src, dst, exclusive=exclusive, format=fmt)
     return dst
 
 
@@ -64,6 +64,7 @@ def add_text_watermark(
     dst: Path,
     *,
     text: str,
+    exclusive: bool = False,
     font_size: int = 32,
     color: tuple[int, int, int, int] = (255, 255, 255, 180),
     position: str = "bottom_right",
@@ -82,8 +83,7 @@ def add_text_watermark(
     out = Image.alpha_composite(base, layer)
     dst.parent.mkdir(parents=True, exist_ok=True)
     fmt = Image.registered_extensions().get(dst.suffix.lower())
-    with staged_dst(src, dst) as target:
-        out.save(target, format=fmt)
+    _save_image(out, src, dst, exclusive=exclusive, format=fmt)
     return dst
 
 
@@ -92,6 +92,7 @@ def add_image_watermark(
     dst: Path,
     *,
     mark: Path,
+    exclusive: bool = False,
     scale: float = 0.2,
     position: str = "bottom_right",
     margin: int = 16,
@@ -115,6 +116,5 @@ def add_image_watermark(
     out = Image.alpha_composite(base, layer)
     dst.parent.mkdir(parents=True, exist_ok=True)
     fmt = Image.registered_extensions().get(dst.suffix.lower())
-    with staged_dst(src, dst) as target:
-        out.save(target, format=fmt)
+    _save_image(out, src, dst, exclusive=exclusive, format=fmt)
     return dst

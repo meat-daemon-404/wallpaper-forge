@@ -31,16 +31,22 @@ def cleanup_part(part: Path) -> None:
 
 @contextmanager
 def staged_dst(src: Path, dst: Path) -> Iterator[Path]:
-    """Yield the path to write. If same as src, write .part then replace on success."""
+    """Write new outputs directly, but commit overwrites only after a successful save."""
+    existing = dst.is_file()
     if not needs_part(src, dst):
-        yield dst
-        return
+        if not existing:
+            yield dst
+            return
+        # A direct save through a link updates its target, not the link itself.
+        dst = dst.resolve(strict=True)
     part = part_path(dst)
     part.parent.mkdir(parents=True, exist_ok=True)
+    # Reserve the sibling before cleanup can run; never take over another job's .part.
+    mode = dst.stat().st_mode & 0o777 if existing else 0o666
+    part.touch(mode=mode, exist_ok=False)
     try:
         yield part
+        replace_part(part, dst)
     except BaseException:
         cleanup_part(part)
         raise
-    else:
-        replace_part(part, dst)

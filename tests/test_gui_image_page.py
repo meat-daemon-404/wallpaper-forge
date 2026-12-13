@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 
 def test_apply_settings_clamps_quality_and_ignores_bad_fmt(qapp, tmp_path, monkeypatch):
     from gui import settings_store
@@ -265,6 +267,49 @@ def test_watermark_builds_image_edit_task_for_all_files(qapp, tmp_path, monkeypa
         monkeypatch.setattr(page, "_confirm_overwrite", lambda s, o: False)
         page._watermark()
         assert len(submitted) == 1
+    finally:
+        page.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize("operation", ["convert", "crop", "text_watermark", "image_watermark"])
+def test_no_overwrite_survives_queue_delay(operation, qapp, tmp_path, monkeypatch, png_64):
+    from PIL import Image
+
+    from gui.dialogs import CropDialog, WatermarkDialog
+    from gui.workers import TaskRunner
+
+    page = _img_page(qapp, tmp_path, monkeypatch)
+    try:
+        page.table.add_paths([png_64])
+        page.fmt.setCurrentText("PNG")
+        queued = []
+        monkeypatch.setattr(page.batch_thread, "submit", queued.extend)
+        if operation == "convert":
+            page.start_btn.click()
+        elif operation == "crop":
+            monkeypatch.setattr(CropDialog, "get_box", staticmethod(lambda *_: (0, 0, 12, 12)))
+            page.crop_btn.click()
+        else:
+            args = {"text": "abc"} if operation == "text_watermark" else {"mark": png_64}
+            monkeypatch.setattr(
+                WatermarkDialog, "get_params", staticmethod(lambda *_: {"op": operation, **args})
+            )
+            page.wm_btn.click()
+
+        assert len(queued) == 1
+        out = queued[0].outputs[0]
+        assert not out.exists()
+        # A second export wins the name before this queued task starts.
+        out.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (8, 8), (1, 2, 3)).save(out)
+        first = out.read_bytes()
+        page.overwrite_check.setChecked(True)  # Cannot retroactively authorize this job.
+        assert TaskRunner().run_batch(queued) == (0, 1)
+        assert queued[0].status == "failed"
+        assert "未覆盖" in queued[0].error
+        assert out.read_bytes() == first
+        assert list(out.parent.iterdir()) == [out]
     finally:
         page.deleteLater()
         qapp.processEvents()

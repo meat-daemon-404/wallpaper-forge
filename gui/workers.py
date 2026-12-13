@@ -84,6 +84,7 @@ def execute_task(
 
     _check_cancel(cancel_event)
 
+    save_options = {"exclusive": True} if params.get("exclusive") else {}
     if kind is TaskKind.IMAGE_CONVERT:
         for i, (s, o) in enumerate(zip(task.sources, task.outputs), start=1):
             _check_cancel(cancel_event)
@@ -92,6 +93,7 @@ def execute_task(
                 o,
                 max_width=params.get("max_width") or None,
                 quality=int(params.get("quality", 90)),
+                **save_options,
             )
             _tick(i)
     elif kind is TaskKind.IMAGE_EDIT:
@@ -99,7 +101,7 @@ def execute_task(
         for i, (s, o) in enumerate(zip(task.sources, task.outputs), start=1):
             _check_cancel(cancel_event)
             if op == "crop":
-                crop_image(s, o, tuple(params["box"]))
+                crop_image(s, o, tuple(params["box"]), **save_options)
             elif op == "text_watermark":
                 add_text_watermark(s, o, **params)
             elif op == "image_watermark":

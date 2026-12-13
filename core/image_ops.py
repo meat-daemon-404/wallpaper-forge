@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import io
+import os
+from contextlib import nullcontext, suppress
 from pathlib import Path
 
 from PIL import Image
@@ -12,6 +15,43 @@ _QUALITY_EXTS = {".jpg", ".jpeg", ".webp"}
 
 class ImageOpError(Exception):
     pass
+
+
+class _CheckedWriter(io.BufferedWriter):
+    def fileno(self) -> int:
+        # Pillow's native fd path can silently accept a short write (JPEG/BMP).
+        # Keep it on the buffered write path, which retries or raises on flush.
+        raise io.UnsupportedOperation("use buffered writes")
+
+
+def _save_image(
+    im: Image.Image, src: Path, dst: Path, *, exclusive: bool = False, **options
+) -> None:
+    # A planned output can be claimed while the task is queued. Never infer
+    # overwrite permission from the destination's existence at worker time.
+    with nullcontext(dst) if exclusive else staged_dst(src, dst) as target:
+        if target != dst:
+            with _CheckedWriter(io.FileIO(target, "wb")) as stream:
+                im.save(stream, **options)
+            return
+
+        try:
+            raw = io.FileIO(dst, "xb")
+        except FileExistsError as exc:
+            raise ImageOpError(
+                f"目标文件已存在，未覆盖：{dst.name}。请重新提交以分配新名称。"
+            ) from exc
+        with raw:
+            owned = os.fstat(raw.fileno())
+            try:
+                with _CheckedWriter(raw) as stream:
+                    im.save(stream, **options)
+            except BaseException:
+                # A different job may already have replaced our failed output.
+                with suppress(OSError):
+                    if os.path.samestat(owned, dst.lstat()):
+                        dst.unlink()
+                raise
 
 
 def _open_rgba(src: Path) -> Image.Image:
@@ -29,6 +69,7 @@ def convert_image(
     *,
     max_width: int | None = None,
     quality: int = 90,
+    exclusive: bool = False,
 ) -> Path:
     ext = dst.suffix.lower()
     if ext == ".jpeg":
@@ -48,8 +89,7 @@ def convert_image(
         im = im.convert("RGB")
     fmt = Image.registered_extensions().get(ext)
     try:
-        with staged_dst(src, dst) as target:
-            im.save(target, format=fmt, **save_kw)
+        _save_image(im, src, dst, exclusive=exclusive, format=fmt, **save_kw)
     except ImageOpError:
         raise
     except Exception as e:
