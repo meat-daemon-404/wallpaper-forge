@@ -661,3 +661,170 @@ def test_player_position_guard_and_seek(qapp, tmp_path, monkeypatch):
     finally:
         page.deleteLater()
         qapp.processEvents()
+
+
+@pytest.fixture
+def pending_video_export(qapp, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from gui.pages import video_edit_page as mod
+
+    page, src = _page_with_clip(qapp, tmp_path, monkeypatch)
+    jobs, notices, questions = [], [], []
+    monkeypatch.setattr(mod._ExportThread, "start", lambda job: jobs.append(job))
+    monkeypatch.setattr(QMessageBox, "warning", lambda _, title, msg: notices.append((title, msg)))
+    monkeypatch.setattr(
+        QMessageBox, "information", lambda _, title, msg: notices.append((title, msg))
+    )
+
+    def decline(_, title, msg, buttons, default):
+        questions.append((msg, default))
+        return QMessageBox.No
+
+    monkeypatch.setattr(QMessageBox, "question", decline)
+    page.export_btn.click()
+    yield SimpleNamespace(
+        page=page, src=src, dlg=page._export_dialog, jobs=jobs, notices=notices, questions=questions
+    )
+    page.close()
+    page.deleteLater()
+    qapp.processEvents()
+
+
+@pytest.mark.parametrize("relative", [True, False])
+def test_video_target_uses_visible_name_at_start(pending_video_export, tmp_path, relative):
+    case = pending_video_export
+    old = tmp_path / "a_edited.mp4"
+    old.write_bytes(b"previous")
+    wanted = tmp_path / "new name.mp4"
+    case.dlg.name_edit.setText(wanted.name if relative else str(wanted))
+    case.dlg.go_btn.click()
+    assert case.dlg.name_edit.isReadOnly()
+    case.dlg.name_edit.setText(str(old))  # A delayed callback must not reread mutable UI state.
+    case.jobs[0].finished.emit(b"result")
+    assert old.read_bytes() == b"previous"
+    assert wanted.read_bytes() == b"result"
+    assert not case.questions and str(wanted) in case.notices[0][1]
+
+
+@pytest.mark.parametrize("name", ["  ", "a.mp4", "missing/out.mp4", "folder.mp4", "notes.txt"])
+def test_video_target_invalid_or_source_is_not_submitted(pending_video_export, tmp_path, name):
+    case = pending_video_export
+    (tmp_path / "folder.mp4").mkdir()
+    case.dlg.name_edit.setText(name)
+    case.dlg.go_btn.click()
+    assert not case.jobs and not case.questions
+    assert case.notices and case.dlg.go_btn.isEnabled()
+    assert case.src.read_bytes() == b"\x00" * 32
+
+
+def test_video_target_existing_needs_confirmation(pending_video_export, tmp_path, monkeypatch):
+    case = pending_video_export
+    old = tmp_path / "a_edited.mp4"
+    old.write_bytes(b"previous")
+    case.dlg.go_btn.click()
+    assert not case.jobs and old.read_bytes() == b"previous"
+    assert case.questions[0][1] == QMessageBox.No and str(old) in case.questions[0][0]
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    case.dlg.go_btn.click()
+    case.jobs[0].finished.emit(b"confirmed")
+    assert old.read_bytes() == b"confirmed"
+    assert case.notices[0][0] == "导出完成"
+
+
+@pytest.mark.parametrize("preexisting", [False, True])
+def test_video_target_changed_during_export_can_retry(
+    pending_video_export, tmp_path, monkeypatch, preexisting
+):
+    case = pending_video_export
+    target = tmp_path / "a_edited.mp4"
+    if preexisting:
+        target.write_bytes(b"previous")
+        monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    case.dlg.go_btn.click()
+    target.write_bytes(b"newer work")
+    case.jobs[0].finished.emit(b"result")
+    assert target.read_bytes() == b"newer work"
+    assert case.notices[0][0] == "保存失败"
+    assert case.dlg.go_btn.isEnabled() and case.dlg.browse_btn.isEnabled()
+    assert not case.dlg.name_edit.isReadOnly()
+    case.dlg.name_edit.setText("retry.mp4")
+    case.dlg.go_btn.click()
+    case.jobs[1].finished.emit(b"result")
+    assert (tmp_path / "retry.mp4").read_bytes() == b"result"
+
+
+def test_video_target_single_dialog_and_cancel(pending_video_export, tmp_path, monkeypatch):
+    case = pending_video_export
+    case.page.export_btn.click()
+    assert case.page._export_dialog is case.dlg
+    case.dlg.go_btn.click()
+    case.dlg.reject()
+    monkeypatch.setattr(case.jobs[0], "isRunning", lambda: True)
+    case.page.export_btn.click()
+    assert not case.dlg.isVisible()
+    case.jobs[0].finished.emit(b"late")
+    assert not (tmp_path / "a_edited.mp4").exists()
+
+
+@pytest.mark.parametrize("failure", ["empty", "open", "short", "changed", "commit"])
+def test_video_target_staging_failure_preserves_existing(tmp_path, monkeypatch, failure):
+    from gui.pages import video_edit_page as mod
+
+    target = tmp_path / "prior.mp4"
+    target.write_bytes(b"prior")
+    approved = mod._output_version(target)
+
+    class Staged(mod.QSaveFile):
+        def open(self, mode):
+            return failure != "open" and super().open(mode)
+
+        def write(self, data):
+            if failure == "changed":
+                target.write_bytes(b"late change")
+            return super().write(data[:1] if failure == "short" else data)
+
+        def commit(self):
+            return failure != "commit" and super().commit()
+
+    monkeypatch.setattr(mod, "QSaveFile", Staged)
+    with pytest.raises((OSError, ValueError)):
+        mod._save_export(target, b"" if failure == "empty" else b"result", approved)
+    assert target.read_bytes() == (b"late change" if failure == "changed" else b"prior")
+
+
+def test_video_target_stale_failure_cannot_dismiss_next_dialog(pending_video_export):
+    case = pending_video_export
+    case.dlg.go_btn.click()
+    case.dlg.reject()
+    case.page.export_btn.click()
+    new = case.page._export_dialog
+    case.jobs[0].failed.emit("obsolete")
+    assert new is not case.dlg and new.isVisible() and not case.notices
+    new.go_btn.click()
+    case.jobs[1].failed.emit("current")
+    assert not new.isVisible() and case.notices == [("导出失败", "current")]
+
+
+def test_video_target_short_new_write_is_not_success(pending_video_export, tmp_path, monkeypatch):
+    from io import BytesIO
+    from pathlib import Path
+
+    case = pending_video_export
+    target = tmp_path / "a_edited.mp4"
+    original = Path.open
+
+    class ShortWriter(BytesIO):
+        def write(self, data):
+            return super().write(data[:1])
+
+    def simulated_open(self, mode="r", *args, **kwargs):
+        if self == target and mode == "xb":
+            return ShortWriter()
+        return original(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", simulated_open)
+    case.dlg.go_btn.click()
+    case.jobs[0].finished.emit(b"result")
+    assert case.notices[0][0] == "保存失败"
+    assert case.dlg.go_btn.isEnabled()

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import stat
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QIODevice, QSaveFile, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -52,6 +53,45 @@ _PRESETS = [
 ]
 
 
+def _output_version(path: Path) -> tuple[int, ...] | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("请选择普通文件，不能覆盖目录或链接。")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _save_export(path: Path, data: bytes, approved: tuple[int, ...] | None) -> None:
+    if not data:
+        raise ValueError("导出结果为空。")
+    if approved is None:
+        # No overwrite was authorized, even if the name was taken during encoding.
+        try:
+            with path.open("xb") as output:
+                if output.write(data) != len(data):
+                    raise OSError("视频写入不完整。")
+        except FileExistsError as exc:
+            raise FileExistsError(f"导出期间目标文件已出现，未覆盖：{path}") from exc
+        return
+
+    # Stage confirmed replacements next to the target and recheck before committing.
+    if _output_version(path) != approved:
+        raise OSError("导出期间目标文件已变化，未覆盖。")
+    staged = QSaveFile(str(path))
+    if not staged.open(QIODevice.OpenModeFlag.WriteOnly):
+        raise OSError(staged.errorString())
+    if staged.write(data) != len(data):
+        staged.cancelWriting()
+        raise OSError("视频写入不完整，未覆盖原文件。")
+    if _output_version(path) != approved:
+        staged.cancelWriting()
+        raise OSError("导出期间目标文件已变化，未覆盖。")
+    if not staged.commit():
+        raise OSError(staged.errorString())
+
+
 class _ExportThread(QThread):
     progress = Signal(int, str)
     finished = Signal(bytes)
@@ -82,6 +122,8 @@ class _ExportThread(QThread):
 
 
 class _ExportDialog(QDialog):
+    # Confirm once against the final text when Start is clicked, not while browsing.
+    _browse_options = QFileDialog.Option.DontConfirmOverwrite
     start_requested = Signal(dict)
     cancel_requested = Signal()
 
@@ -165,7 +207,11 @@ class _ExportDialog(QDialog):
 
     def _browse(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
-            self, "选择输出文件", self.output_path, "视频文件 (*.mp4 *.webm)"
+            self,
+            "选择输出文件",
+            self.name_edit.text(),
+            "视频文件 (*.mp4 *.webm)",
+            options=self._browse_options,
         )
         if path:
             self.output_path = path
@@ -185,9 +231,10 @@ class _ExportDialog(QDialog):
         if msg:
             self.progress_label.setText(msg)
 
-    def disable_start(self) -> None:
-        self.go_btn.setEnabled(False)
-        self.browse_btn.setEnabled(False)
+    def disable_start(self, disabled: bool = True) -> None:
+        self.go_btn.setDisabled(disabled)
+        self.browse_btn.setDisabled(disabled)
+        self.name_edit.setReadOnly(disabled)
 
 
 class VideoEditPage(BasePage):
@@ -410,6 +457,13 @@ class VideoEditPage(BasePage):
         if not self._check_ffmpeg():
             QMessageBox.warning(self, "提示", "未找到 ffmpeg，无法导出视频")
             return
+        if self._export_dialog is not None and self._export_dialog.isVisible():
+            self._export_dialog.raise_()
+            self._export_dialog.activateWindow()
+            return
+        if self._export_thread is not None and self._export_thread.isRunning():
+            QMessageBox.information(self, "提示", "请等待上一次导出结束。")
+            return
         dialog = _ExportDialog(self._default_export_path(), self)
         self._export_dialog = dialog
         dialog.start_requested.connect(self._run_export)
@@ -421,14 +475,47 @@ class VideoEditPage(BasePage):
         dialog = self._export_dialog
         if dialog is None:
             return
+        entered = dialog.name_edit.text()
+        if not entered.strip():
+            QMessageBox.warning(dialog, "请选择输出文件", "文件名不能为空。")
+            return
+        try:
+            path = Path(entered)
+            if not path.is_absolute() and entered != dialog.output_path:
+                path = Path(dialog.output_path).parent / path
+            path = path.absolute()
+            if path.suffix.lower() not in {".mp4", ".webm"} or not path.parent.is_dir():
+                raise ValueError("请在已有目录中指定 .mp4 或 .webm 文件。")
+            approved = _output_version(path)
+            if approved is not None:
+                if any(
+                    path.samefile(clip.source_file)
+                    for track in self._timeline.tracks
+                    for clip in track.clips
+                ):
+                    raise ValueError("不能覆盖时间线中的源文件，请另选文件名。")
+                answer = QMessageBox.question(
+                    dialog,
+                    "确认覆盖",
+                    f"输出文件已存在，是否覆盖？\n{path}",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(dialog, "请选择输出文件", friendly_error(exc))
+            return
+        dialog.output_path = str(path)
+        dialog.name_edit.setText(str(path))
         dialog.disable_start()
         dialog.set_progress(0, "正在导出…")
         self._export_thread = _ExportThread(self._exporter, self._timeline, settings)
         self._export_thread.progress.connect(dialog.set_progress)
         self._export_thread.finished.connect(
-            lambda data: self._export_done(data, dialog.output_path)
+            lambda data: self._export_done(dialog, data, path, approved)
         )
-        self._export_thread.failed.connect(self._export_failed)
+        self._export_thread.failed.connect(lambda msg: self._export_failed(msg, dialog))
         self._export_thread.start()
 
     def _cancel_export(self) -> None:
@@ -437,17 +524,24 @@ class VideoEditPage(BasePage):
             thread.cancel()
             thread.wait(3000)
 
-    def _export_done(self, data: bytes, out_path: str) -> None:
-        try:
-            Path(out_path).write_bytes(data)
-        except OSError as e:
-            QMessageBox.warning(self, "保存失败", friendly_error(e))
+    def _export_done(
+        self, dialog: _ExportDialog, data: bytes, path: Path, approved: tuple[int, ...] | None
+    ) -> None:
+        if dialog is not self._export_dialog or not dialog.isVisible():
             return
-        if self._export_dialog is not None:
-            self._export_dialog.accept()
-        QMessageBox.information(self, "导出完成", f"视频已保存到：\n{out_path}")
+        try:
+            _save_export(path, data, approved)
+        except (OSError, ValueError) as exc:
+            dialog.disable_start(False)
+            dialog.set_progress(0, "保存失败，请重新选择输出文件。")
+            QMessageBox.warning(dialog, "保存失败", friendly_error(exc))
+            return
+        dialog.accept()
+        QMessageBox.information(self, "导出完成", f"视频已保存到：\n{path}")
 
-    def _export_failed(self, msg: str) -> None:
+    def _export_failed(self, msg: str, dialog: _ExportDialog | None = None) -> None:
+        if dialog is not None and (dialog is not self._export_dialog or not dialog.isVisible()):
+            return
         if self._export_dialog is not None:
             self._export_dialog.accept()
         QMessageBox.warning(self, "导出失败", msg)
