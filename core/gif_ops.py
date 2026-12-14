@@ -67,6 +67,7 @@ def merge_gif(
     if duration_ms < 10:
         raise GifOpError("帧间隔至少 10 毫秒")
     frames = []
+    has_transparency = False
     for i, p in enumerate(sources):
         if cancel_event is not None and cancel_event.is_set():
             raise GifOpError("已取消")
@@ -75,9 +76,18 @@ def merge_gif(
             with Image.open(p) as im:
                 im.load()
                 frames.append(im.convert("RGBA"))
+                if len(sources) > 1 and not has_transparency and im.has_transparency_data:
+                    has_transparency = frames[-1].getchannel("A").getextrema()[0] == 0
         except Exception as e:
             raise GifOpError(f"无法读取图片: {p.name}（{e}）") from e
         _ = i  # loop counter for cancel granularity
+    if has_transparency:
+        for i in range(len(frames)):
+            frames[i] = _reserve_transparency(frames[i])
+            if cancel_event is not None and cancel_event.is_set():
+                raise GifOpError("已取消")
+    # GIF 透明像素不绘制。输入是独立图片，播放下一帧前需清除上一帧以免残影。
+    disposal = 2 if has_transparency else 0
     if reverse:
         frames = list(reversed(frames))
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -89,6 +99,7 @@ def merge_gif(
             append_images=frames[1:],
             duration=duration_ms,
             loop=loop,
+            disposal=disposal,
             optimize=False,
         )
         return dst
@@ -103,6 +114,7 @@ def merge_gif(
             append_images=frames[1:],
             duration=duration_ms,
             loop=loop,
+            disposal=disposal,
             optimize=False,
         )
     except BaseException:
@@ -110,3 +122,13 @@ def merge_gif(
         raise
     replace_part(part, dst)
     return dst
+
+
+def _reserve_transparency(frame: Image.Image) -> Image.Image:
+    # 满 256 色的不透明帧也要给透明背景留一个位置；量化后还原零散的透明像素。
+    if frame.getcolors(255) is not None:
+        return frame
+    mask = frame.getchannel("A").point([255] + [0] * 255)
+    reduced = frame.quantize(colors=255).convert("RGBA")
+    reduced.paste((0, 0, 0, 0), mask=mask)
+    return reduced
