@@ -1,3 +1,4 @@
+import pytest
 from PIL import Image
 
 from core.annotate import (
@@ -233,3 +234,49 @@ def test_load_font_falls_back_to_default(monkeypatch):
     monkeypatch.setattr(annotate.ImageFont, "truetype", boom)
     font = annotate._load_font(14)
     assert font is not None
+
+
+@pytest.mark.parametrize("suffix", ["gif", "webp", "png"])
+@pytest.mark.parametrize("width", [None, 24])
+def test_convert_protects_animated_original_but_allows_static_copy(tmp_path, suffix, width):
+    src = tmp_path / f"animated.{suffix}"
+    first = Image.new("RGB", (48, 32), "red")
+    second = Image.new("RGB", (48, 32), "blue")
+    first.save(src, save_all=True, append_images=[second], duration=[50, 100], loop=2)
+    original = src.read_bytes()
+    with Image.open(src) as image:
+        assert image.is_animated and image.n_frames == 2
+
+    with pytest.raises(ImageOpError, match="未覆盖动图"):
+        convert_image(src, src, max_width=width)
+    assert src.read_bytes() == original
+    assert not src.with_suffix(src.suffix + ".part").exists()
+
+    copy = convert_image(src, tmp_path / "copy.png", max_width=width)
+    with Image.open(copy) as image:
+        assert image.n_frames == 1
+        assert image.size == ((24, 16) if width else (48, 32))
+        r, _, b = image.convert("RGB").getpixel((0, 0))
+        assert r > b
+    assert src.read_bytes() == original
+
+
+@pytest.mark.parametrize("suffix", ["gif", "webp", "png"])
+def test_convert_still_can_overwrite_single_frame(tmp_path, suffix):
+    src = tmp_path / f"still.{suffix}"
+    Image.new("RGB", (48, 32), "red").save(src)
+    assert convert_image(src, src, max_width=24) == src
+    with Image.open(src) as result:
+        assert result.size == (24, 16)
+
+
+def test_convert_protects_same_animation_via_another_name(gif_2f, tmp_path):
+    alias = tmp_path / "alias.gif"
+    try:
+        alias.hardlink_to(gif_2f)
+    except OSError:
+        pytest.skip("hard links unavailable")
+    before = gif_2f.read_bytes()
+    with pytest.raises(ImageOpError, match="未覆盖动图"):
+        convert_image(gif_2f, alias)
+    assert gif_2f.read_bytes() == alias.read_bytes() == before

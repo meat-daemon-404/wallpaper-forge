@@ -36,6 +36,10 @@ def convert_image(
     if ext not in IMAGE_EXTS:
         raise ImageOpError(f"不支持的输出格式: {dst.suffix}")
     im = _open_rgba(src)
+    # Resizing discards the frame sequence, so check the original image first.
+    if getattr(im, "is_animated", False) and dst.exists() and src.samefile(dst):
+        im.close()
+        raise ImageOpError("图片转换只导出静态图，未覆盖动图原件。请取消勾选覆盖或另选目录")
     if max_width and max_width > 0 and im.width > max_width:
         ratio = max_width / im.width
         im = im.resize((max_width, max(1, round(im.height * ratio))), Image.Resampling.LANCZOS)
