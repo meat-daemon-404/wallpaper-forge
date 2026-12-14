@@ -26,6 +26,8 @@ class BatchThread(QThread):
     def submit(self, batch: list[Task]) -> None:
         if self.isRunning():
             return
+        # Reset before starting the thread: Cancel can arrive before run() does.
+        self.runner.reset_cancel()
         self._batch = list(batch)
         self.start()
 

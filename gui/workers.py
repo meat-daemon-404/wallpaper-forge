@@ -244,7 +244,6 @@ class TaskRunner(QObject):
     def run_batch(self, batch: list[Task]) -> tuple[int, int]:
         ok = failed = 0
         total = len(batch)
-        self._cancel.clear()
         for i, task in enumerate(batch, start=1):
             if self._cancel.is_set():
                 task.status = "cancelled"
@@ -262,11 +261,18 @@ class TaskRunner(QObject):
                 base = (i - 1) * 100 / max(1, total)
                 span = 100.0 / max(1, total)
 
+                reached_end = False
+
                 def _pct(p: int, _base: float = base, _span: float = span) -> None:
+                    nonlocal reached_end
+                    reached_end = p == 100
                     self.progress_pct.emit(int(_base + p * _span / 100.0))
 
                 execute_task(task, progress_cb=_pct)
-                if self._cancel.is_set():
+                # Image jobs tick 100 only after their last file is written.
+                # A later Cancel can stop the next job, not undo this one.
+                saved = reached_end and task.kind in (TaskKind.IMAGE_CONVERT, TaskKind.IMAGE_EDIT)
+                if self._cancel.is_set() and not saved:
                     task.status = "cancelled"
                     task.error = "已取消"
                     failed += 1
@@ -284,6 +290,13 @@ class TaskRunner(QObject):
             task.params.pop("cancel_event", None)
             self.task_finished.emit(task)
             self.progress_pct.emit(int(i * 100 / max(1, total)))
+        cancelled = sum(t.status == "cancelled" for t in batch) if failed else 0
         self.batch_finished.emit(ok, failed)
-        self.status_text.emit(f"完成：成功 {ok}，失败 {failed}")
+        if cancelled and cancelled == total:
+            self.status_text.emit("已取消")
+        else:
+            summary = f"完成：成功 {ok}，失败 {failed - cancelled}"
+            if cancelled:
+                summary += f"，已取消 {cancelled}"
+            self.status_text.emit(summary)
         return ok, failed
