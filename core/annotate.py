@@ -111,7 +111,8 @@ def add_image_watermark(
         mark_im.putalpha(alpha)
     layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
     x, y = _paste_pos(base.width, base.height, mw, mh, position, margin)
-    layer.paste(mark_im, (x, y), mark_im)
+    # The adjusted alpha is already in mark_im; using it as a paste mask applies it twice.
+    layer.paste(mark_im, (x, y))
     out = Image.alpha_composite(base, layer)
     dst.parent.mkdir(parents=True, exist_ok=True)
     fmt = Image.registered_extensions().get(dst.suffix.lower())
