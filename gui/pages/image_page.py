@@ -101,6 +101,20 @@ class ImagePage(BasePage):
         self._persist({"last_image_format": text})
 
     def start_batch(self) -> None:
+        try:
+            self._start_conversion()
+        except OSError as exc:
+            from PySide6.QtWidgets import QMessageBox
+
+            from gui.workers import friendly_error
+
+            QMessageBox.warning(
+                self,
+                "无法开始图片转换",
+                f"{friendly_error(exc)}\n请检查源文件和输出目录，或更换输出目录后重试。",
+            )
+
+    def _start_conversion(self) -> None:
         paths = self._batch_paths()
         paths = [p for p in paths if p.suffix.lower() in _IMAGE_EXTS]
         if not paths:

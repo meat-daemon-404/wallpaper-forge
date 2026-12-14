@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 
 def test_apply_settings_clamps_quality_and_ignores_bad_fmt(qapp, tmp_path, monkeypatch):
     from gui import settings_store
@@ -147,6 +149,60 @@ def test_start_batch_submits_convert_task(qapp, tmp_path, monkeypatch):
         assert t.params["max_width"] == 800
         assert t.outputs[0].suffix == ".webp"
     finally:
+        page.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_inaccessible_output_warns_and_allows_reselection(
+    qapp, tmp_path, png_64, monkeypatch, overwrite
+):
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    from gui import settings_store
+    from gui.pages.image_page import ImagePage
+
+    old = tmp_path / "old"
+    new = tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    monkeypatch.setattr(settings_store, "_settings_path", lambda: tmp_path / "settings.json")
+    settings_store.save_settings({"output_mode": "unified", "unified_dir": str(old)})
+    page = ImagePage()
+    try:
+        page.apply_settings(settings_store.load_settings())
+        page.table.add_paths([png_64])
+        page.overwrite_check.setChecked(overwrite)
+        warnings = []
+        submitted = []
+        monkeypatch.setattr(page.batch_thread, "submit", submitted.extend)
+        monkeypatch.setattr(QMessageBox, "warning", lambda _, title, body: warnings.append(body))
+        monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: str(new))
+        exists = Path.exists
+
+        def check(path):
+            # Output resolution normally checks first; overwrite defers to the space probe.
+            if path == old / "img.jpg":
+                raise PermissionError(str(path))
+            return exists(path)
+
+        monkeypatch.setattr(Path, "exists", check)
+        page.start_batch()
+        assert not submitted
+        assert len(warnings) == 1 and str(old) in warnings[0] and "更换输出目录" in warnings[0]
+        assert page.start_btn.isEnabled() and page.pick_out_btn.isEnabled()
+        assert page.table.selected_or_all() == [png_64]
+        assert settings_store.load_settings()["unified_dir"] == str(old)
+
+        page.pick_out_btn.click()
+        page.start_btn.click()
+        assert len(warnings) == 1
+        assert len(submitted) == 1 and submitted[0].outputs == [new / "img.jpg"]
+        assert settings_store.load_settings()["unified_dir"] == str(new)
+    finally:
+        page.close()
         page.deleteLater()
         qapp.processEvents()
 
