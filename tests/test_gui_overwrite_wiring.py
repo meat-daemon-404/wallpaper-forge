@@ -261,3 +261,37 @@ def test_start_batch_does_not_submit_after_overwrite_cancel(kind, page_case, mon
     assert case.resolver_calls[0]["kwargs"].get("overwrite", False) is True
     assert len(confirmations) == 1
     assert case.submitted == []
+
+
+@pytest.mark.parametrize("kind", (*_PAGE_KINDS, "crop", "watermark"))
+@pytest.mark.parametrize("checked", [False, True], ids=["unchecked", "checked"])
+def test_missing_unified_directory_stops_before_resolving_outputs(
+    kind, checked, page_case, monkeypatch
+):
+    from PySide6.QtWidgets import QMessageBox
+
+    from gui.dialogs import CropDialog, WatermarkDialog
+
+    case = page_case("image" if kind in {"crop", "watermark"} else kind)
+    page = case.page
+    page.apply_settings({"output_mode": "unified", "unified_dir": ""})
+    page.overwrite_check.setChecked(checked)
+    messages = []
+    monkeypatch.setattr(
+        QMessageBox, "information", staticmethod(lambda *args: messages.append(args[2]))
+    )
+
+    if kind == "crop":
+        monkeypatch.setattr(CropDialog, "get_box", staticmethod(lambda *_: (0, 0, 1, 1)))
+        page.crop_btn.click()
+    elif kind == "watermark":
+        monkeypatch.setattr(
+            WatermarkDialog, "get_params", staticmethod(lambda *_: {"op": "text_watermark"})
+        )
+        page.wm_btn.click()
+    else:
+        page.start_btn.click()
+
+    assert messages == ["请先选择统一输出目录"]
+    assert case.resolver_calls == []
+    assert case.submitted == []

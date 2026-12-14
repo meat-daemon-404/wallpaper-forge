@@ -131,6 +131,7 @@ def test_output_mode_value_without_unified_dir_warns(qapp, monkeypatch):
     page = _page(qapp)
     msgs = []
     try:
+        monkeypatch.setattr(base_mod, "save_settings", lambda patch: None)
         page.output_mode.setCurrentIndex(1)  # unified
         page.unified_dir = None
         monkeypatch.setattr(
@@ -138,14 +139,15 @@ def test_output_mode_value_without_unified_dir_warns(qapp, monkeypatch):
             "information",
             staticmethod(lambda *a, **k: msgs.append(a)),
         )
-        assert page.output_mode_value() == OutputMode.BESIDE
-        assert msgs
+        assert page.output_mode_value() == OutputMode.UNIFIED
+        assert [msg[2] for msg in msgs] == ["请先选择统一输出目录"]
 
         page.unified_dir = Path("C:/tmp")
         assert page.output_mode_value() == OutputMode.UNIFIED
 
         page.output_mode.setCurrentIndex(0)
         assert page.output_mode_value() == OutputMode.BESIDE
+        assert len(msgs) == 1
     finally:
         page.deleteLater()
         qapp.processEvents()

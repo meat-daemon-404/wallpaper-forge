@@ -137,7 +137,7 @@ class BasePage(QWidget):
         if self.output_mode.currentData() == "unified":
             if self.unified_dir is None:
                 QMessageBox.information(self, "提示", "请先选择统一输出目录")
-                return OutputMode.BESIDE
+            # 保留用户选择的模式，让调用方在缺少目录时停止，而不是写到源文件旁。
             return OutputMode.UNIFIED
         return OutputMode.BESIDE
 
