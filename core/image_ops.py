@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from core.safeio import staged_dst
 
@@ -36,6 +36,8 @@ def convert_image(
     if ext not in IMAGE_EXTS:
         raise ImageOpError(f"不支持的输出格式: {dst.suffix}")
     im = _open_rgba(src)
+    # Apply the displayed orientation before measuring width or dropping EXIF on save.
+    ImageOps.exif_transpose(im, in_place=True)
     if max_width and max_width > 0 and im.width > max_width:
         ratio = max_width / im.width
         im = im.resize((max_width, max(1, round(im.height * ratio))), Image.Resampling.LANCZOS)

@@ -1,3 +1,4 @@
+import pytest
 from PIL import Image
 
 from core.annotate import (
@@ -24,6 +25,50 @@ def test_jpeg_suffix_treated_as_jpg(tmp_path):
     im = Image.open(out)
     assert im.format == "JPEG"
     assert im.mode == "RGB"
+
+
+@pytest.mark.parametrize("ext", ["png", "jpg"])
+@pytest.mark.parametrize("limit", [None, 48, 80])
+@pytest.mark.parametrize(
+    ("orientation", "corners"),
+    [
+        (None, "RGBY"),
+        (1, "RGBY"),
+        (2, "GRYB"),
+        (3, "YBGR"),
+        (4, "BYRG"),
+        (5, "RBGY"),
+        (6, "BRYG"),
+        (7, "YGBR"),
+        (8, "GYRB"),
+    ],
+)
+def test_convert_applies_orientation_before_width_limit(tmp_path, ext, limit, orientation, corners):
+    # Corner order: top left, top right, bottom left, bottom right.
+    colors = {"R": (220, 20, 20), "G": (20, 220, 20), "B": (20, 20, 220), "Y": (220, 220, 20)}
+    photo = Image.new("RGB", (96, 64))
+    for i, key in enumerate("RGBY"):
+        x, y = (i % 2) * 48, (i // 2) * 32
+        photo.paste(colors[key], (x, y, x + 48, y + 32))
+    src = tmp_path / "photo.jpg"
+    if orientation is None:
+        photo.save(src, quality=95)
+    else:
+        exif = Image.Exif()
+        exif[274] = orientation
+        photo.save(src, quality=95, exif=exif)
+
+    out = convert_image(src, tmp_path / f"result.{ext}", max_width=limit)
+    with Image.open(out) as result:
+        if orientation and orientation >= 5:
+            assert result.size == ((48, 72) if limit == 48 else (64, 96))
+        else:
+            assert result.size == {None: (96, 64), 48: (48, 32), 80: (80, 53)}[limit]
+        assert result.getexif().get(274, 1) == 1
+        for i, key in enumerate(corners):
+            x = result.width * (1 + 2 * (i % 2)) // 4
+            y = result.height * (1 + 2 * (i // 2)) // 4
+            assert result.getpixel((x, y)) == pytest.approx(colors[key], abs=10)
 
 
 def test_quality_clamped_to_1_100(tmp_path):
