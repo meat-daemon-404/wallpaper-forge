@@ -59,6 +59,18 @@ def crop_image(
     return dst
 
 
+def _save_watermark(out: Image.Image, src: Path, dst: Path, *, exclusive: bool) -> Path:
+    fmt = Image.registered_extensions().get(dst.suffix.lower())
+    if fmt == "JPEG":
+        # Only discard alpha after blending, and never flatten a transparent result.
+        if out.getchannel("A").getextrema() != (255, 255):
+            raise ImageOpError("JPEG 不支持透明背景，请使用 PNG 保存水印图片")
+        out = out.convert("RGB")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    _save_image(out, src, dst, exclusive=exclusive, format=fmt)
+    return dst
+
+
 def add_text_watermark(
     src: Path,
     dst: Path,
@@ -81,10 +93,7 @@ def add_text_watermark(
     draw = ImageDraw.Draw(layer)
     draw.text((x - bbox[0], y - bbox[1]), text, font=font, fill=color)
     out = Image.alpha_composite(base, layer)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    fmt = Image.registered_extensions().get(dst.suffix.lower())
-    _save_image(out, src, dst, exclusive=exclusive, format=fmt)
-    return dst
+    return _save_watermark(out, src, dst, exclusive=exclusive)
 
 
 def add_image_watermark(
@@ -114,7 +123,4 @@ def add_image_watermark(
     x, y = _paste_pos(base.width, base.height, mw, mh, position, margin)
     layer.paste(mark_im, (x, y), mark_im)
     out = Image.alpha_composite(base, layer)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    fmt = Image.registered_extensions().get(dst.suffix.lower())
-    _save_image(out, src, dst, exclusive=exclusive, format=fmt)
-    return dst
+    return _save_watermark(out, src, dst, exclusive=exclusive)

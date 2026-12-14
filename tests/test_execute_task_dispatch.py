@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from core.image_ops import ImageOpError
 from core.tasks import Task, TaskKind
 from gui import workers
@@ -390,3 +392,33 @@ def test_unknown_task_kind_raises(tmp_path):
         assert "未接入的任务类型" in str(exc)
     else:
         raise AssertionError("expected RuntimeError for unknown kind")
+
+
+def test_mixed_jpeg_watermark_batch_stops_before_writing(tmp_path):
+    src = _src(tmp_path, "one.JPEG")
+    dst = tmp_path / "one.jpg"
+    task = Task(
+        sources=[src, _src(tmp_path, "two.png")],
+        kind=TaskKind.IMAGE_EDIT,
+        params={"op": "text_watermark", "text": "Sample"},
+        outputs=[dst, tmp_path / "two.jpg"],
+    )
+    with pytest.raises(ImageOpError, match="分批"):
+        execute_task(task)
+    assert not dst.exists()
+
+
+def test_jpeg_watermark_rejects_output_over_another_input(tmp_path):
+    a, b = _src(tmp_path, "a.jpg"), _src(tmp_path, "b.jpg")
+    task = Task(
+        sources=[a, b],
+        kind=TaskKind.IMAGE_EDIT,
+        params={"op": "image_watermark", "mark": tmp_path / "logo.png"},
+        outputs=[b, tmp_path / "out.jpg"],
+    )
+    with pytest.raises(ImageOpError, match="覆盖"):
+        execute_task(task)
+    task.sources, task.outputs, task.params["mark"] = [a], [b], b
+    with pytest.raises(ImageOpError, match="覆盖"):
+        execute_task(task)
+    assert b.read_bytes() == b"x"

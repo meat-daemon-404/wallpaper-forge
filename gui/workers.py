@@ -68,6 +68,24 @@ def _batch_progress(done: int, total: int) -> int:
     return int(done * 100 / total)
 
 
+def _check_jpeg_watermark_batch(task: Task) -> None:
+    # The watermark dialog plans every destination using the first file's suffix.
+    jpeg = {".jpg", ".jpeg"}
+    if not task.outputs or task.outputs[0].suffix.lower() not in jpeg:
+        return
+    if any(src.suffix.lower() not in jpeg for src in task.sources):
+        raise ImageOpError("水印按首张图片格式保存，请将 JPG/JPEG 与其他格式分批处理")
+    if task.params.get("exclusive"):
+        return
+    inputs = {src.resolve() for src in task.sources}
+    mark = task.params.get("mark")
+    logo = Path(mark).resolve() if mark else None
+    for src, dst in zip(task.sources, task.outputs):
+        target = dst.resolve()
+        if target == logo or (target in inputs and target != src.resolve()):
+            raise ImageOpError("水印输出会覆盖其他输入图片，请选择不同的输出目录")
+
+
 def execute_task(
     task: Task,
     *,
@@ -98,6 +116,8 @@ def execute_task(
             _tick(i)
     elif kind is TaskKind.IMAGE_EDIT:
         op = params.pop("op")
+        if op in {"text_watermark", "image_watermark"}:
+            _check_jpeg_watermark_batch(task)
         for i, (s, o) in enumerate(zip(task.sources, task.outputs), start=1):
             _check_cancel(cancel_event)
             if op == "crop":

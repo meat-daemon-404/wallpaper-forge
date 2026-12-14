@@ -1,3 +1,4 @@
+import pytest
 from PIL import Image
 
 from core.annotate import (
@@ -93,6 +94,33 @@ def test_crop_empty_box_raises(png_64, tmp_path):
 def test_crop_exact_bounds_ok(png_64, tmp_path):
     out = crop_image(png_64, tmp_path / "c.png", (0, 0, 64, 48))
     assert Image.open(out).size == (64, 48)
+
+
+def test_watermarks_save_opaque_jpeg_after_compositing(tmp_path):
+    src = tmp_path / "base.jpg"
+    mark = tmp_path / "mark.png"
+    Image.new("RGB", (128, 96), "black").save(src)
+    Image.new("RGBA", (32, 24), (255, 0, 0, 255)).save(mark)
+
+    text = add_text_watermark(src, tmp_path / "text.JpEg", text="Sample", position="center")
+    logo = add_image_watermark(
+        src, tmp_path / "logo.JPG", mark=mark, scale=0.25, position="center", opacity=1
+    )
+    with Image.open(text) as im:
+        assert (im.format, im.mode, im.size) == ("JPEG", "RGB", (128, 96))
+        assert im.getbbox() is not None
+    with Image.open(logo) as im:
+        assert (im.format, im.mode, im.size) == ("JPEG", "RGB", (128, 96))
+        assert im.getpixel((64, 48))[0] > 240
+
+
+def test_transparent_watermark_result_never_flattens_to_jpeg(tmp_path):
+    src, dst = tmp_path / "base.png", tmp_path / "saved.jpg"
+    Image.new("RGBA", (128, 96), (80, 60, 40, 254)).save(src)
+    dst.write_bytes(b"previous")
+    with pytest.raises(ImageOpError, match="透明"):
+        add_text_watermark(src, dst, text="Sample")
+    assert dst.read_bytes() == b"previous"
 
 
 def test_text_watermark_empty_rejected(png_64, tmp_path):
