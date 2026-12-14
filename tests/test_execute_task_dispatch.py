@@ -160,7 +160,7 @@ def test_gif_split_dispatch(tmp_path, monkeypatch):
     assert s == src
     assert out_dir == tmp_path / "out"
     assert kw["step"] == 2
-    assert kw["clean_existing"] is True
+    assert kw["clean_existing"] is False  # Missing permission must not clean an existing directory.
     assert seen == [100]
 
 

@@ -158,7 +158,8 @@ def execute_task(
             Path(params["out_dir"]),
             step=int(params.get("step", 1)),
             cancel_event=cancel_event,
-            clean_existing=True,
+            clean_existing=params.get("overwrite") is True,
+            expected_frames=params.get("expected_frames", {}),
         )
         _tick(1)
     elif kind is TaskKind.GIF_MERGE:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 
 def _page(qapp, tmp_path, monkeypatch):
     from gui import settings_store
@@ -88,6 +90,63 @@ def test_split_builds_tasks_with_taken_out_dirs(qapp, tmp_path, monkeypatch):
         d1 = batch[1].params["out_dir"]
         assert d0 != d1
         assert "frames" in d0.name or d0.name.endswith("_frames")
+    finally:
+        page.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize("name", ["frame_0001.png", "frame_0250.png"])
+def test_split_preserves_files_arriving_in_queue(
+    qapp, tmp_path, monkeypatch, gif_2f, overwrite, name
+):
+    from core.gif_ops import GifOpError
+    from gui.workers import execute_task
+
+    page = _page(qapp, tmp_path, monkeypatch)
+    try:
+        submitted = []
+        monkeypatch.setattr(page, "_submit", submitted.extend)
+        page.table.add_paths([gif_2f])
+        page.overwrite_check.setChecked(overwrite)
+        page.start_batch()
+        task = submitted[0]
+        page.overwrite_check.setChecked(not overwrite)
+        out = task.params["out_dir"]
+        out.mkdir(parents=True)
+        (out / name).write_bytes(b"late")
+        with pytest.raises(GifOpError, match=name):
+            execute_task(task)
+        assert (out / name).read_bytes() == b"late"
+        assert list(out.iterdir()) == [out / name]
+    finally:
+        page.deleteLater()
+        qapp.processEvents()
+
+
+def test_split_overwrite_refuses_replaced_frame_before_cleaning(
+    qapp, tmp_path, monkeypatch, gif_2f
+):
+    from core.gif_ops import GifOpError, split_gif
+    from gui.workers import execute_task
+
+    page = _page(qapp, tmp_path, monkeypatch)
+    try:
+        submitted = []
+        monkeypatch.setattr(page, "_submit", submitted.extend)
+        page.table.add_paths([gif_2f])
+        page.overwrite_check.setChecked(True)
+        page.start_batch()
+        first, second = split_gif(gif_2f, submitted[0].params["out_dir"])
+        original = first.read_bytes()
+        page.start_batch()
+        other = tmp_path / "replacement.png"
+        other.write_bytes(b"new file")
+        other.replace(second)
+        with pytest.raises(GifOpError, match="frame_0002"):
+            execute_task(submitted[1])
+        assert first.read_bytes() == original
+        assert second.read_bytes() == b"new file"
     finally:
         page.deleteLater()
         qapp.processEvents()

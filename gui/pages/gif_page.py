@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.gif_ops import GifOpError, snapshot_frames
 from core.tasks import OutputMode, Task, TaskKind, resolve_out_dir, resolve_outputs
 from gui.pages.base import BasePage
 
@@ -101,12 +102,22 @@ class GifPage(BasePage):
                     overwrite=ow,
                     taken=taken,
                 )
+                try:
+                    expected = snapshot_frames(out_dir) if ow else {}
+                except (GifOpError, OSError) as exc:
+                    QMessageBox.warning(self, "无法检查输出目录", str(exc))
+                    return
                 out_dirs.append(out_dir)
                 batch.append(
                     Task(
                         sources=[p],
                         kind=TaskKind.GIF_SPLIT,
-                        params={"step": self.step.value(), "out_dir": out_dir},
+                        params={
+                            "step": self.step.value(),
+                            "out_dir": out_dir,
+                            "overwrite": ow,
+                            "expected_frames": expected,
+                        },
                         output_mode=out_mode,
                         unified_dir=self.unified_dir,
                         outputs=[],
