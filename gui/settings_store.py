@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 
 _DEFAULTS = {
@@ -27,20 +28,68 @@ def _settings_path() -> Path:
     return settings_dir() / "settings.json"
 
 
-def load_settings() -> dict:
-    p = _settings_path()
-    data = dict(_DEFAULTS)
-    if p.is_file():
+def _read_settings(path: Path) -> tuple[dict, bytes | None]:
+    """Return usable values and, only after recovery, the exact bytes at risk."""
+    data: dict = dict(_DEFAULTS)
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return data, None
+    try:
+        loaded = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return data, raw
+    if not isinstance(loaded, dict):
+        return data, raw
+    data.update({k: loaded[k] for k in _DEFAULTS if k in loaded})
+
+    # Keep usable legacy values intact; bound large integers before Qt converts them.
+    recovered = False
+    for key, maximum in (("default_quality", 100), ("default_gif_fps", 50)):
         try:
-            loaded = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                data.update({k: loaded[k] for k in _DEFAULTS if k in loaded})
-        except (json.JSONDecodeError, OSError):
-            pass
-    return data
+            value = int(data[key])
+        except (TypeError, ValueError, OverflowError):
+            data[key] = _DEFAULTS[key]
+            recovered = True
+        else:
+            if not 1 <= value <= maximum:
+                data[key] = max(1, min(maximum, value))
+                recovered = True
+    return data, raw if recovered else None
 
 
-def save_settings(settings: dict) -> None:
-    data = load_settings()
+def load_settings() -> dict:
+    try:
+        return _read_settings(_settings_path())[0]
+    except OSError:
+        return dict(_DEFAULTS)
+
+
+def save_settings(settings: dict, *, explicit: bool = False) -> Path | None:
+    try:
+        path = _settings_path()
+        data, original = _read_settings(path)
+    except OSError:
+        if explicit:
+            raise
+        return None
+    backup = None
+    if original is not None:
+        # Navigation and window geometry must not replace a damaged file.
+        if not explicit:
+            return None
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent, prefix=f"{path.name}.", suffix=".bak", delete=False
+        ) as f:
+            f.write(original)
+        backup = Path(f.name)
+        if backup.read_bytes() != original or path.read_bytes() != original:
+            raise OSError("备份校验失败或原设置已变化，未覆盖原文件。")
     data.update({k: settings[k] for k in _DEFAULTS if k in settings})
-    _settings_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError as exc:
+        if backup is None:
+            raise
+        raise OSError(f"{exc}\n原设置备份：{backup}") from exc
+    return backup

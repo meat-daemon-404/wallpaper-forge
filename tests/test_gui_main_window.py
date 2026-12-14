@@ -23,6 +23,115 @@ def _teardown(win, qapp):
     qapp.processEvents()
 
 
+@pytest.mark.parametrize(
+    ("raw", "quality", "fps", "active"),
+    [
+        (b'{"broken":"\xff"}', 90, 15, 0),
+        (b'{"default_quality":null,"default_gif_fps":24,"active_page":3}', 90, 24, 3),
+        (b'{"default_quality":"bad","default_gif_fps":30,"active_page":2}', 90, 30, 2),
+        (b'{"default_quality":72,"default_gif_fps":null,"active_page":1}', 72, 15, 1),
+        (b'{"default_quality":85,"default_gif_fps":"?","active_page":4}', 85, 15, 4),
+        (b'{"default_quality":999999999999,"default_gif_fps":-999999999999}', 100, 1, 0),
+        (b'{"default_quality":"88","default_gif_fps":"22"}', 88, 22, 0),
+    ],
+)
+def test_startup_recovers_bad_settings_without_rewriting(
+    qapp, tmp_path, monkeypatch, raw, quality, fps, active
+):
+    from gui import settings_store
+    from gui.main_window import MainWindow
+
+    path = tmp_path / "settings.json"
+    path.write_bytes(raw)
+    monkeypatch.setattr(settings_store, "_settings_path", lambda: path)
+    monkeypatch.setattr(MainWindow, "_init_updates", lambda self: None)
+    win = MainWindow("0.0.0-test")
+    try:
+        assert win.settings_page.quality.value() == win.image_page.quality.value() == quality
+        assert win.settings_page.gif_fps.value() == win.video_page.gif_fps.value() == fps
+        assert win.nav.currentRow() == active
+        assert path.read_bytes() == raw
+    finally:
+        _teardown(win, qapp)
+
+
+@pytest.mark.parametrize("raw", [b"\xff", b"", b"{", b"[]", b'{"default_quality":null}'])
+def test_recovered_settings_survive_navigation_and_close(qapp, tmp_path, monkeypatch, raw):
+    from gui import settings_store
+    from gui.main_window import MainWindow
+
+    path = tmp_path / "settings.json"
+    path.write_bytes(raw)
+    monkeypatch.setattr(settings_store, "_settings_path", lambda: path)
+    monkeypatch.setattr(MainWindow, "_init_updates", lambda self: None)
+    win = MainWindow("0.0.0-test")
+    try:
+        win.nav.setCurrentRow(6)
+        assert path.read_bytes() == raw
+    finally:
+        _teardown(win, qapp)
+    assert path.read_bytes() == raw
+    assert not list(tmp_path.glob("*.bak"))
+
+
+def test_explicit_repair_keeps_an_exact_backup_and_reports_it(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from gui import settings_store
+    from gui.pages.settings_page import SettingsPage
+
+    path = tmp_path / "settings.json"
+    old_backup = tmp_path / "settings.json.old.bak"
+    old_backup.write_bytes(b"older")
+    raw = b'{"default_quality":76,"default_gif_fps":"bad","auto_check_update":false}\r\n'
+    path.write_bytes(raw)
+    monkeypatch.setattr(settings_store, "_settings_path", lambda: path)
+    notices = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: notices.append(args[-1]))
+    page = SettingsPage()
+    try:
+        page.gif_fps.setValue(27)
+        page._save()
+        page._save()
+    finally:
+        page.deleteLater()
+    (backup,) = set(tmp_path.glob("*.bak")) - {old_backup}
+    assert backup.read_bytes() == raw
+    assert old_backup.read_bytes() == b"older"
+    assert len(notices) == 1 and str(backup) in notices[0]
+    saved = settings_store.load_settings()
+    assert (saved["default_quality"], saved["default_gif_fps"]) == (76, 27)
+    assert saved["auto_check_update"] is False
+
+
+def test_failed_backup_does_not_apply_or_overwrite(qapp, tmp_path, monkeypatch):
+    import tempfile
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from gui import settings_store
+    from gui.pages.settings_page import SettingsPage
+
+    path = tmp_path / "settings.json"
+    path.write_bytes(b"\xff")
+    monkeypatch.setattr(settings_store, "_settings_path", lambda: path)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+
+    def denied(**kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", denied)
+    changed = []
+    page = SettingsPage(on_changed=lambda: changed.append(True))
+    try:
+        page._save()
+    finally:
+        page.deleteLater()
+    assert path.read_bytes() == b"\xff" and not changed
+    assert warnings == ["denied"]
+
+
 def _patch_question(monkeypatch, answers: list):
     from gui import main_window as mw
 

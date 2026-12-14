@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -137,15 +138,20 @@ class SettingsPage(QWidget):
             self.dir_label.setText(dir_)
 
     def _save(self) -> None:
-        save_settings(
-            {
-                "output_mode": self.mode.currentData(),
-                "unified_dir": str(self._unified_dir or ""),
-                "default_quality": self.quality.value(),
-                "default_gif_fps": self.gif_fps.value(),
-                "auto_check_update": self.auto_check.isChecked(),
-            }
-        )
+        settings = {
+            "output_mode": self.mode.currentData(),
+            "unified_dir": str(self._unified_dir or ""),
+            "default_quality": self.quality.value(),
+            "default_gif_fps": self.gif_fps.value(),
+            "auto_check_update": self.auto_check.isChecked(),
+        }
+        try:
+            backup = save_settings(settings, explicit=True)
+        except OSError as exc:
+            QMessageBox.warning(self, "保存设置失败", str(exc))
+            return
+        if backup is not None:
+            QMessageBox.information(self, "设置已保存", f"已保留原设置文件：\n{backup}")
         if self._on_changed:
             self._on_changed()
 

@@ -1,4 +1,7 @@
 import json
+from pathlib import Path
+
+import pytest
 
 from gui.settings_store import _DEFAULTS, load_settings, save_settings
 
@@ -136,3 +139,51 @@ def test_save_settings_ignores_unknown_and_partial_keys(tmp_path, monkeypatch):
     assert s["default_quality"] == 70
     assert s["output_mode"] == "unified"
     assert "bogus" not in s
+
+
+def test_unreadable_settings_skip_autosave_and_report_save_failure(tmp_path, monkeypatch):
+    path = tmp_path / "settings.json"
+    path.mkdir()
+    monkeypatch.setattr("gui.settings_store._settings_path", lambda: path)
+    assert load_settings() == _DEFAULTS
+    save_settings({"active_page": 3})
+    with pytest.raises(OSError):
+        save_settings({"default_quality": 76}, explicit=True)
+    assert path.is_dir()
+
+
+def test_explicit_save_stops_if_input_changed_during_backup(tmp_path, monkeypatch):
+    path = tmp_path / "settings.json"
+    path.write_bytes(b"broken")
+    monkeypatch.setattr("gui.settings_store._settings_path", lambda: path)
+    read = Path.read_bytes
+
+    def changed(file):
+        if file.suffix == ".bak":
+            path.write_bytes(b"newer")
+        return read(file)
+
+    monkeypatch.setattr(Path, "read_bytes", changed)
+    with pytest.raises(OSError, match="未覆盖"):
+        save_settings({"default_quality": 76}, explicit=True)
+    assert path.read_bytes() == b"newer"
+
+
+@pytest.mark.parametrize("raw", [b"{}", b"broken"])
+def test_save_failure_identifies_recovery_copy_only_when_needed(tmp_path, monkeypatch, raw):
+    path = tmp_path / "settings.json"
+    path.write_bytes(raw)
+    monkeypatch.setattr("gui.settings_store._settings_path", lambda: path)
+
+    def fail(*args, **kwargs):
+        raise OSError("write failed")
+
+    monkeypatch.setattr(Path, "write_text", fail)
+    with pytest.raises(OSError, match="write failed") as error:
+        save_settings({"default_quality": 76}, explicit=True)
+    if raw == b"broken":
+        (backup,) = tmp_path.glob("*.bak")
+        assert backup.read_bytes() == raw
+        assert str(backup) in str(error.value)
+    else:
+        assert not list(tmp_path.glob("*.bak"))
