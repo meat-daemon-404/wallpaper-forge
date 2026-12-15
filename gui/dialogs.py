@@ -267,7 +267,7 @@ class WatermarkDialog(QDialog):
 
     def _browse_mark(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "选择水印图片", "", "图片 (*.png *.jpg *.webp *.bmp)"
+            self, "选择水印图片", "", "图片 (*.png *.jpg *.jpeg *.webp *.bmp)"
         )
         if path:
             self.mark_path = Path(path)

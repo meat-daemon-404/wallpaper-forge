@@ -173,6 +173,29 @@ def test_image_watermark(png_64, tmp_path):
     assert Image.open(out).size == (64, 48)
 
 
+def test_image_watermark_applies_opacity_once(tmp_path):
+    src, mark = tmp_path / "base.png", tmp_path / "mark.png"
+    Image.new("RGB", (8, 8), "black").save(src)
+    Image.new("RGB", (4, 4), "red").save(mark)
+
+    dst = add_image_watermark(src, tmp_path / "out.png", mark=mark, scale=0.5, position="center")
+    with Image.open(dst) as out:
+        assert out.getpixel((2, 2)) == (204, 0, 0, 255)  # default opacity 0.8
+        assert out.getpixel((1, 1)) == (0, 0, 0, 255)
+
+
+def test_image_watermark_preserves_color_on_transparent_base(tmp_path):
+    src, mark = tmp_path / "base.png", tmp_path / "mark.png"
+    Image.new("RGBA", (8, 8), (0, 0, 0, 0)).save(src)
+    Image.new("RGBA", (4, 4), (240, 70, 25, 128)).save(mark)
+
+    dst = add_image_watermark(
+        src, tmp_path / "out.png", mark=mark, scale=0.5, position="center", opacity=0.5
+    )
+    with Image.open(dst) as out:
+        assert out.getpixel((3, 3)) == (240, 70, 25, 64)
+
+
 def test_all_five_positions_render(png_64, tmp_path):
     mark = tmp_path / "m.png"
     Image.new("RGBA", (8, 8), (255, 0, 0, 200)).save(mark)

@@ -280,15 +280,16 @@ def test_watermark_browse_mark_updates_path(qapp, tmp_path, monkeypatch):
 
     from gui.dialogs import WatermarkDialog
 
-    mark = tmp_path / "mark.png"
+    mark = tmp_path / "mark.jpeg"
     mark.write_bytes(b"x")
+
+    def select_mark(_parent, _caption, _folder, filters):
+        assert "*.jpg" in filters and "*.jpeg" in filters
+        return str(mark), filters
+
     dlg = WatermarkDialog()
     try:
-        monkeypatch.setattr(
-            QFileDialog,
-            "getOpenFileName",
-            staticmethod(lambda *a, **k: (str(mark), "图片 (*.png)")),
-        )
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(select_mark))
         dlg._browse_mark()
         assert dlg.mark_path == mark
         assert dlg.mark_edit.text() == str(mark)
