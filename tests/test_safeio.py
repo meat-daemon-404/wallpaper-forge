@@ -1,9 +1,10 @@
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 from core.annotate import crop_image
-from core.image_ops import convert_image
+from core.image_ops import ImageOpError, convert_image
 from core.safeio import cleanup_part, needs_part, part_path, replace_part, staged_dst
 
 
@@ -111,3 +112,21 @@ def test_cleanup_part_oserror_is_silent(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr(Path, "is_file", boom)
     cleanup_part(tmp_path / "x.png.part")  # must not raise
+
+
+def test_convert_image_inplace_replace_failure_cleans_part(tmp_path: Path, monkeypatch):
+    src = tmp_path / "img.png"
+    Image.new("RGB", (64, 48), (1, 2, 3)).save(src)
+    original = src.read_bytes()
+
+    def locked(part, dst):
+        assert part == part_path(src)
+        assert dst == src
+        assert part.is_file()
+        raise PermissionError("destination locked")
+
+    monkeypatch.setattr("core.safeio.os.replace", locked)
+    with pytest.raises(ImageOpError, match="destination locked"):
+        convert_image(src, src, max_width=32)
+    assert src.read_bytes() == original
+    assert not part_path(src).exists()
