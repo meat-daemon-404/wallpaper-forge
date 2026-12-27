@@ -18,7 +18,11 @@ def needs_part(src: Path, dst: Path) -> bool:
 
 
 def replace_part(part: Path, dst: Path) -> None:
-    os.replace(part, dst)
+    try:
+        os.replace(part, dst)
+    except BaseException:
+        cleanup_part(part)
+        raise
 
 
 def cleanup_part(part: Path) -> None:
